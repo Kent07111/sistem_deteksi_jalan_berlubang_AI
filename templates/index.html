@@ -1,0 +1,268 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Pothole Detection - ESP32-CAM</title>
+		<style>
+			* {
+				margin: 0;
+				padding: 0;
+				box-sizing: border-box;
+			}
+			body {
+				font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+				background: #0a0a0a;
+				color: white;
+				min-height: 100vh;
+				display: flex;
+				justify-content: center;
+				align-items: center;
+			}
+			.container {
+				max-width: 900px;
+				width: 100%;
+				padding: 20px;
+			}
+			h1 {
+				text-align: center;
+				color: #00ff88;
+				margin-bottom: 20px;
+				font-size: 28px;
+			}
+			.card {
+				background: #1a1a1a;
+				border-radius: 15px;
+				padding: 20px;
+				margin-bottom: 20px;
+				box-shadow: 0 4px 20px rgba(0, 255, 136, 0.1);
+			}
+			.video-container {
+				position: relative;
+				background: #000;
+				border-radius: 10px;
+				overflow: hidden;
+				aspect-ratio: 4/3;
+			}
+			.video-container img {
+				width: 100%;
+				height: 100%;
+				object-fit: contain;
+			}
+			.status-bar {
+				background: #0a0a0a;
+				padding: 15px;
+				border-radius: 10px;
+				margin-top: 15px;
+				text-align: center;
+				font-size: 18px;
+				font-weight: bold;
+				border: 2px solid #333;
+				min-height: 60px;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+			}
+			.status-bar.detected {
+				border-color: #ff4444;
+				color: #ff4444;
+			}
+			.status-bar.clear {
+				border-color: #00ff88;
+				color: #00ff88;
+			}
+			.status-bar.waiting {
+				border-color: #ffaa00;
+				color: #ffaa00;
+			}
+			.controls {
+				display: flex;
+				gap: 10px;
+				flex-wrap: wrap;
+				justify-content: center;
+				margin-top: 15px;
+			}
+			.btn {
+				padding: 12px 30px;
+				border: none;
+				border-radius: 10px;
+				font-size: 16px;
+				font-weight: bold;
+				cursor: pointer;
+				transition: all 0.3s ease;
+				text-transform: uppercase;
+				letter-spacing: 1px;
+			}
+			.btn-primary {
+				background: #00ff88;
+				color: #0a0a0a;
+			}
+			.btn-primary:hover {
+				background: #00cc77;
+				transform: scale(1.05);
+			}
+			.btn-primary:disabled {
+				opacity: 0.5;
+				cursor: not-allowed;
+				transform: none;
+			}
+			.btn-secondary {
+				background: #333;
+				color: white;
+			}
+			.btn-secondary:hover {
+				background: #444;
+			}
+			.info {
+				display: grid;
+				grid-template-columns: 1fr 1fr;
+				gap: 10px;
+				margin-top: 15px;
+			}
+			.info-item {
+				background: #0a0a0a;
+				padding: 10px;
+				border-radius: 8px;
+				text-align: center;
+				font-size: 14px;
+			}
+			.info-item label {
+				color: #888;
+				display: block;
+				font-size: 12px;
+			}
+			.info-item span {
+				color: #00ff88;
+				font-weight: bold;
+				font-size: 18px;
+			}
+			.loading {
+				display: inline-block;
+				animation: spin 1s linear infinite;
+			}
+			@keyframes spin {
+				0% {
+					transform: rotate(0deg);
+				}
+				100% {
+					transform: rotate(360deg);
+				}
+			}
+			@media (max-width: 600px) {
+				h1 {
+					font-size: 20px;
+				}
+				.btn {
+					padding: 10px 20px;
+					font-size: 14px;
+				}
+				.info {
+					grid-template-columns: 1fr;
+				}
+			}
+		</style>
+	</head>
+	<body>
+		<div class="container">
+			<h1>🚗 Pothole Detection System</h1>
+
+			<div class="card">
+				<div class="video-container">
+					<img id="stream" src="{{ url_for('stream') }}" alt="ESP32-CAM Stream" />
+				</div>
+
+				<div class="status-bar waiting" id="status">⏳ Menunggu aksi...</div>
+
+				<div class="controls">
+					<button class="btn btn-primary" id="captureBtn" onclick="capture()">📸 Ambil Foto & Deteksi</button>
+					<button class="btn btn-secondary" onclick="refreshStream()">🔄 Refresh</button>
+				</div>
+
+				<div class="info">
+					<div class="info-item">
+						<label>Status</label>
+						<span id="statusText">Siap</span>
+					</div>
+					<div class="info-item">
+						<label>Deteksi Terakhir</label>
+						<span id="lastDetection">-</span>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<script>
+			const statusElement = document.getElementById('status');
+			const statusText = document.getElementById('statusText');
+			const lastDetection = document.getElementById('lastDetection');
+			const captureBtn = document.getElementById('captureBtn');
+			const streamImg = document.getElementById('stream');
+
+			// Refresh stream setiap 500ms
+			setInterval(refreshStream, 500);
+
+			// Auto-update status setiap 3 detik
+			setInterval(updateStatus, 3000);
+
+			function refreshStream() {
+				streamImg.src = "{{ url_for('stream') }}?" + new Date().getTime();
+			}
+
+			async function capture() {
+				captureBtn.disabled = true;
+				captureBtn.innerHTML = '⏳ Memproses...';
+				setStatus('waiting', '⏳ Mengambil foto & mendeteksi...');
+
+				try {
+					const response = await fetch('/capture');
+					const data = await response.json();
+
+					if (data.detected) {
+						setStatus('detected', '🔴 LUBANG TERDETEKSI!');
+						lastDetection.textContent = 'Lubang 🚧';
+					} else {
+						setStatus('clear', '✅ Tidak ada lubang');
+						lastDetection.textContent = 'Aman ✅';
+					}
+				} catch (error) {
+					setStatus('waiting', '❌ Error: ' + error.message);
+					lastDetection.textContent = 'Error ❌';
+				}
+
+				captureBtn.disabled = false;
+				captureBtn.innerHTML = '📸 Ambil Foto & Deteksi';
+			}
+
+			async function updateStatus() {
+				try {
+					const response = await fetch('/result');
+					const data = await response.json();
+
+					if (data.detected) {
+						setStatus('detected', '🔴 LUBANG TERDETEKSI!');
+						lastDetection.textContent = 'Lubang 🚧';
+					} else if (data.message && data.message.includes('Tidak ada')) {
+						setStatus('clear', '✅ Tidak ada lubang');
+						lastDetection.textContent = 'Aman ✅';
+					}
+				} catch (error) {
+					// Silent error
+				}
+			}
+
+			function setStatus(type, message) {
+				statusElement.textContent = message;
+				statusElement.className = 'status-bar ' + type;
+				statusText.textContent = type === 'detected' ? 'Lubang 🚧' : type === 'clear' ? 'Aman ✅' : 'Menunggu ⏳';
+			}
+
+			// Keyboard shortcut: tekan Space untuk capture
+			document.addEventListener('keydown', function (e) {
+				if (e.code === 'Space' && !captureBtn.disabled) {
+					e.preventDefault();
+					capture();
+				}
+			});
+		</script>
+	</body>
+</html>
